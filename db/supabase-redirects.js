@@ -15,7 +15,8 @@ function createRedirects(client) {
     normalise,
     buildUrl,
     async list() {
-      return (await client.select('redirects', 'order=created_at.desc')) || [];
+      const rows = await client.select('redirects', 'order=created_at.desc');
+      return (rows || []).map(map);
     },
     async active() {
       const rows = await client.select('redirects', 'active=eq.true&limit=1');

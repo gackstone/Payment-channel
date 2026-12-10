@@ -1,19 +1,5 @@
--- Migration 002 — admin login row.
---
--- When this table exists the driver reads the root login from it, overriding
--- ADMIN_USER / ADMIN_PASS from .env. Change these values to rotate the admin
--- login without redeploying. Safe to run more than once.
+-- Migration 002 — deprecated plaintext admin_credentials table.
+-- Admin authentication now uses Supabase Auth + public.admin_users (see 003_transactions_and_admin_auth.sql).
+-- Never hardcode or seed default admin passwords in SQL migrations.
 
-create table if not exists public.admin_credentials (
-  id int primary key default 1 check (id = 1),
-  username text not null,
-  password text not null
-);
-
-alter table public.admin_credentials enable row level security;
-
-insert into public.admin_credentials (id, username, password)
-values (1, 'Admin', 'Admin123')
-on conflict (id) do update
-  set username = excluded.username,
-      password = excluded.password;
+drop table if exists public.admin_credentials cascade;

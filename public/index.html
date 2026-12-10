@@ -3,51 +3,56 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Secure checkout</title>
+<title>Secure Checkout</title>
 <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
+<body class="page-layout">
 <main class="shell">
   <section class="panel" id="main-panel" aria-labelledby="title">
     <div class="panel-head">
-      <h1 id="title">Payment details</h1>
-      <p>All fields marked with an asterisk are required.</p>
+      <div class="head-row">
+        <div>
+          <h1 id="title">Payment details</h1>
+          <p class="subtitle">Fill all fields correctly</p>
+        </div>
+        <span class="conn-badge" id="conn-badge" aria-live="polite">Checking connection…</span>
+      </div>
     </div>
 
-    <ol class="steps" aria-label="Checkout progress">
-      <li class="on" data-step-label="1"><span class="n">1</span> Contact</li>
+    <ol class="steps" id="progress-steps" aria-label="Checkout progress">
+      <li class="on" data-step-label="1"><span class="n">1</span><span class="lbl">Contact</span></li>
       <li class="sep" aria-hidden="true"></li>
-      <li data-step-label="2"><span class="n">2</span> Billing</li>
+      <li data-step-label="2"><span class="n">2</span><span class="lbl">Billing</span></li>
       <li class="sep" aria-hidden="true"></li>
-      <li data-step-label="3"><span class="n">3</span> Payment</li>
+      <li data-step-label="3"><span class="n">3</span><span class="lbl">Payment</span></li>
       <li class="sep" aria-hidden="true"></li>
-      <li data-step-label="4"><span class="n">4</span> Review</li>
+      <li data-step-label="4"><span class="n">4</span><span class="lbl">Review</span></li>
     </ol>
 
     <div class="panel-body">
-      <form id="pay" novalidate autocomplete="on" method="post" action="/api/cards">
+      <form id="pay" novalidate autocomplete="on">
 
-        <!-- step 1 -->
+        <!-- Step 1: Contact -->
         <div class="step" data-step="1">
           <div class="field">
             <label for="email">Email address *</label>
             <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" spellcheck="false" required>
-            <p class="hint">The receipt for this payment goes here.</p>
+            <p class="hint">Your payment confirmation and receipt will be sent to this address.</p>
             <p class="err" id="err-email" role="alert"></p>
           </div>
           <div class="field">
-            <label for="holder">Name on card *</label>
-            <input id="holder" name="holder" type="text" autocomplete="cc-name" placeholder="As printed on the card" spellcheck="false" required>
-            <p class="err" id="err-holder" role="alert"></p>
+            <label for="fullName">Full name *</label>
+            <input id="fullName" name="fullName" type="text" autocomplete="name" placeholder="First and last name" spellcheck="false" required>
+            <p class="err" id="err-fullName" role="alert"></p>
           </div>
-          <button type="button" class="btn" data-next="2">Continue to billing</button>
+          <button type="button" class="btn" id="btn-to-billing" data-next="2">Continue to Billing</button>
         </div>
 
-        <!-- step 2 -->
+        <!-- Step 2: Billing -->
         <div class="step" data-step="2" hidden>
           <div class="field">
-            <label for="country">Country *</label>
-            <select id="country" name="country" autocomplete="country">
+            <label for="country">Country or region *</label>
+            <select id="country" name="country" autocomplete="country" required>
               <option value="" selected>Select a country</option>
               <option value="US">United States</option>
               <option value="GB">United Kingdom</option>
@@ -57,152 +62,225 @@
               <option value="FR">France</option>
               <option value="NL">Netherlands</option>
               <option value="IE">Ireland</option>
+              <option value="ES">Spain</option>
+              <option value="IT">Italy</option>
+              <option value="CH">Switzerland</option>
+              <option value="SE">Sweden</option>
+              <option value="NO">Norway</option>
               <option value="IN">India</option>
-              <option value="AE">United Arab Emirates</option>
-              <option value="NG">Nigeria</option>
-              <option value="ZA">South Africa</option>
               <option value="SG">Singapore</option>
+              <option value="JP">Japan</option>
+              <option value="AE">United Arab Emirates</option>
+              <option value="ZA">South Africa</option>
+              <option value="NG">Nigeria</option>
+              <option value="KE">Kenya</option>
+              <option value="BR">Brazil</option>
+              <option value="MX">Mexico</option>
+              <option value="NZ">New Zealand</option>
             </select>
             <p class="err" id="err-country" role="alert"></p>
           </div>
           <div class="field">
-            <label for="address">Address line *</label>
-            <input id="address" name="address" type="text" autocomplete="street-address" placeholder="Street and number">
+            <label for="address">Street address *</label>
+            <input id="address" name="address" type="text" autocomplete="address-line1" placeholder="Street address, P.O. box" required>
             <p class="err" id="err-address" role="alert"></p>
+          </div>
+          <div class="field">
+            <label for="address2">Apartment, suite, or unit <span class="opt">(optional)</span></label>
+            <input id="address2" name="address2" type="text" autocomplete="address-line2" placeholder="Apt, suite, building, floor">
           </div>
           <div class="row2">
             <div class="field">
               <label for="city">City *</label>
-              <input id="city" name="city" type="text" autocomplete="address-level2" placeholder="City">
+              <input id="city" name="city" type="text" autocomplete="address-level2" placeholder="City" required>
               <p class="err" id="err-city" role="alert"></p>
             </div>
             <div class="field">
-              <label for="postal">Postal code *</label>
-              <input id="postal" name="postalCode" type="text" autocomplete="postal-code" placeholder="ZIP / postcode">
-              <p class="err" id="err-postalCode" role="alert"></p>
+              <label for="region" id="lbl-region">State / Province / Region</label>
+              <input id="region" name="region" type="text" autocomplete="address-level1" placeholder="State, province, or county">
+              <p class="err" id="err-region" role="alert"></p>
             </div>
           </div>
+          <div class="field">
+            <label for="postalCode" id="lbl-postal">Postal / ZIP code *</label>
+            <input id="postalCode" name="postalCode" type="text" autocomplete="postal-code" placeholder="Postal or ZIP code" required>
+            <p class="err" id="err-postalCode" role="alert"></p>
+          </div>
           <div class="btn-row">
-            <button type="button" class="btn ghost" data-back="1">Back</button>
-            <button type="button" class="btn" data-next="3">Continue to payment</button>
+            <button type="button" class="btn ghost" id="btn-back-contact" data-back="1">Back to Contact</button>
+            <button type="button" class="btn" id="btn-to-payment" data-next="3">Continue to Payment</button>
           </div>
         </div>
 
-        <!-- step 3 -->
+        <!-- Step 3: Payment -->
         <div class="step" data-step="3" hidden>
-          <div class="tabs" role="tablist" aria-label="Payment method">
-            <button type="button" class="tab" role="tab" aria-selected="true" data-method="card">Card</button>
-            <button type="button" class="tab" role="tab" aria-selected="false" data-method="wallet">Digital wallet</button>
-          </div>
+          <p class="hint" style="margin-top:0;margin-bottom:12px">Select an enabled payment method. Payment credentials are entered only on the payment provider's PCI-compliant HTTPS page.</p>
 
-          <div id="cardblock">
-        <input type="text" id="cc-trap" class="cctrap" tabindex="-1" aria-hidden="true" autocomplete="cc-number">
-        <input type="text" id="cc-exp-trap" class="cctrap" tabindex="-1" aria-hidden="true" autocomplete="cc-exp">
-            <div class="card-art" id="art" data-brand="unknown" aria-hidden="true">
-              <div class="chip"></div>
-              <div class="digits mono" id="art-digits">•••• •••• •••• ••••</div>
-              <div class="foot"><span id="art-name">CARDHOLDER</span><span id="art-exp">MM / YY</span></div>
-            </div>
-
-            <div class="field">
-              <label for="number">Card number *</label>
-              <div class="inputwrap">
-                <input id="number" name="number" type="text" inputmode="numeric" autocomplete="cc-number"
-                       placeholder="1234 5678 9012 3456" maxlength="23" spellcheck="false" required>
-                <span class="brandchip" id="brand" aria-hidden="true"></span>
-              </div>
-              <p class="err" id="err-number" role="alert"></p>
-            </div>
-
-            <div class="row2">
-              <div class="field">
-                <label for="expiry">Expiry date *</label>
-                <input id="expiry" name="expiry" type="text" inputmode="numeric" autocomplete="cc-exp"
-                       placeholder="MM / YY" maxlength="7" spellcheck="false" required>
-                <p class="err" id="err-expiry" role="alert"></p>
-              </div>
-              <div class="field">
-                <label for="cvv">Security code *</label>
-                <div class="cvvwrap">
-                  <input id="cvv" name="cvv" type="text" inputmode="numeric" autocomplete="cc-csc"
-                         placeholder="CVV" maxlength="4" spellcheck="false" required>
-                  <button type="button" class="cvvhelp" id="cvvhelp" aria-describedby="cvvhint">What is this?</button>
+          <div class="method-list" id="method-list" role="radiogroup" aria-label="Payment method">
+            <label class="method-card" id="opt-card" hidden>
+              <input type="radio" name="paymentMethod" value="card">
+              <div class="method-body">
+                <div class="method-title">
+                  <strong>Credit or Debit Card</strong>
+                  <span class="method-tag">Hosted via Stripe</span>
                 </div>
-                <p class="hint" id="cvvhint">3 digits on the back, 4 for Amex.</p>
-                <p class="err" id="err-cvv" role="alert"></p>
+                <p class="method-desc">Supports Visa, Mastercard, and American Express on Stripe's PCI-DSS Level 1 checkout page.</p>
               </div>
+            </label>
+
+            <label class="method-card" id="opt-paypal" hidden>
+              <input type="radio" name="paymentMethod" value="paypal">
+              <div class="method-body">
+                <div class="method-title">
+                  <strong>PayPal</strong>
+                  <span class="method-tag">Hosted via PayPal</span>
+                </div>
+                <p class="method-desc">Pay securely using your PayPal account on PayPal's encrypted approval page.</p>
+              </div>
+            </label>
+          </div>
+
+          <div class="notice-warn" id="no-provider-notice" hidden role="alert">
+            <strong>No payment provider configured.</strong>
+            Set Stripe or PayPal credentials in <code>.env</code> to enable live or sandbox checkout.
+          </div>
+
+          <p class="err" id="err-paymentMethod" role="alert"></p>
+
+          <div class="trust" id="trust-box">
+            <div class="row">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg>
+              <span>Server-side payment session creation and authenticated webhook verification.</span>
+            </div>
+            <div class="row">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg>
+              <span>Zero raw card numbers or CVVs are ever collected or stored on this server.</span>
             </div>
           </div>
-
-          <div id="walletblock" hidden>
-            <p class="hint">Enter the card anyway — the wallet covers the same fields, so nothing extra is asked.</p>
-            <button type="button" class="btn ghost" id="wallet-focus">Use wallet details</button>
-          </div>
-
-          <label class="checkline">
-            <input type="checkbox" id="save" checked>
-            <span>Save this card for the next payment from this device.</span>
-          </label>
 
           <div class="btn-row">
-            <button type="button" class="btn ghost" data-back="2">Back</button>
-            <button type="submit" class="btn" id="submit"><span class="btn-text">Pay now</span><span class="spin" hidden></span></button>
-          </div>
-
-          <div class="trust">
-            <div class="row">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg>
-              <span>256-bit TLS between this page and <strong id="trust-host">the payment server</strong> — card data is never sent to a third party by the browser.</span>
-            </div>
-            <div class="row">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg>
-              <span>Checked before submit: Luhn checksum, network length rules, expiry and security-code length.</span>
-            </div>
-            <div class="row">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M4 12.5l5 5L20 6.5"/></svg>
-              <span>Requests are relayed on the server, so the page contacts one host only.</span>
-            </div>
-            <p class="src" style="margin:0">PCI-DSS v4.0 · 3-D Secure 2.0 · AES-256 — see the README for what each covers here.</p>
-            <div class="badges">
-              <span class="badge green">TLS</span>
-              <span class="badge">PCI-DSS v4.0</span>
-              <span class="badge">3-D Secure 2.0</span>
-              <span class="badge">AES-256</span>
-            </div>
+            <button type="button" class="btn ghost" id="btn-back-billing" data-back="2">Back to Billing</button>
+            <button type="button" class="btn" id="btn-to-review" data-next="4">Continue to Review</button>
           </div>
         </div>
 
-        <!-- step 4 -->
+        <!-- Step 4: Review -->
         <div class="step" data-step="4" hidden>
-          <p class="hint" style="margin-top:0">Check the details, then pay.</p>
-          <div class="review-block"><h3>Contact <button type="button" class="linkish" data-edit="1">Edit</button></h3><p id="rv-contact"></p></div>
-          <div class="review-block"><h3>Billing address <button type="button" class="linkish" data-edit="2">Edit</button></h3><p id="rv-billing"></p></div>
-          <div class="review-block"><h3>Payment method <button type="button" class="linkish" data-edit="3">Edit</button></h3><p id="rv-pay"></p></div>
-          <p class="form-err" id="err-form" role="alert"></p>
-          <div class="btn-row">
-            <button type="button" class="btn ghost" data-back="3">Back</button>
-            <button type="button" class="btn" id="confirm">Pay now</button>
+          <p class="hint" style="margin-top:0;margin-bottom:12px">Review your details before confirming payment.</p>
+          <div class="review-block">
+            <h3>Contact <button type="button" class="linkish" data-edit="1">Edit</button></h3>
+            <p id="rv-contact"></p>
           </div>
+          <div class="review-block">
+            <h3>Billing address <button type="button" class="linkish" data-edit="2">Edit</button></h3>
+            <p id="rv-billing"></p>
+          </div>
+          <div class="review-block">
+            <h3>Payment method <button type="button" class="linkish" data-edit="3">Edit</button></h3>
+            <p id="rv-pay"></p>
+          </div>
+          <div class="review-block summary-block">
+            <h3>Order summary</h3>
+            <dl class="summary-dl">
+              <div><dt>Order reference</dt><dd class="mono" id="rv-order-ref"></dd></div>
+              <div><dt>Subtotal</dt><dd class="mono" id="rv-subtotal"></dd></div>
+              <div><dt>Applicable fees</dt><dd class="mono" id="rv-fee"></dd></div>
+              <div class="total-row"><dt>Total amount</dt><dd class="mono" id="rv-total"></dd></div>
+              <div><dt>Payment status</dt><dd><span class="status-pill pending" id="rv-status">Pending confirmation</span></dd></div>
+            </dl>
+          </div>
+
+          <p class="form-err" id="err-form" role="alert"></p>
+
+          <div class="btn-row">
+            <button type="button" class="btn ghost" id="btn-back-payment" data-back="3">Back to Payment</button>
+            <button type="button" class="btn" id="confirm">
+              <span class="btn-text">Confirm Payment</span>
+              <span class="spin" hidden></span>
+            </button>
+          </div>
+          <button type="button" class="btn ghost" id="retry-review" hidden>Retry Payment</button>
         </div>
       </form>
 
+      <!-- Verifying / Pending Webhook Confirmation -->
+      <div class="state-view" id="verifying" hidden aria-live="polite">
+        <div class="spinner-lg" aria-hidden="true"></div>
+        <h2>Confirming payment…</h2>
+        <p id="verify-line">Waiting for verified payment confirmation from the payment provider.</p>
+        <dl class="detail">
+          <div><dt>Transaction reference</dt><dd class="mono" id="verify-ref"></dd></div>
+          <div><dt>Status</dt><dd><span class="status-pill processing" id="verify-status">Processing</span></dd></div>
+        </dl>
+        <div class="btn-stack">
+          <button type="button" class="btn" id="verify-refresh">Check Status</button>
+          <button type="button" class="btn ghost" id="verify-home">Return to Home</button>
+        </div>
+      </div>
+
+      <!-- Success & Receipt -->
       <div class="done" id="done" hidden aria-live="polite">
         <div class="tick" aria-hidden="true">✓</div>
-        <h2>Payment received</h2>
+        <h2>Payment confirmed</h2>
         <p id="done-line"></p>
         <dl class="detail">
-          <div><dt>Reference</dt><dd class="mono" id="done-ref"></dd></div>
-          <div><dt>Card</dt><dd id="done-card"></dd></div>
+          <div><dt>Transaction reference</dt><dd class="mono" id="done-ref"></dd></div>
+          <div><dt>Order reference</dt><dd class="mono" id="done-order-ref"></dd></div>
+          <div><dt>Customer</dt><dd id="done-email"></dd></div>
+          <div><dt>Payment method</dt><dd id="done-method"></dd></div>
+          <div><dt>Subtotal</dt><dd class="mono" id="done-subtotal"></dd></div>
+          <div><dt>Fees</dt><dd class="mono" id="done-fee"></dd></div>
+          <div><dt>Total paid</dt><dd class="mono" id="done-total"></dd></div>
+          <div><dt>Status</dt><dd><span class="status-pill succeeded">Succeeded</span></dd></div>
+          <div><dt>Confirmed at</dt><dd id="done-paid-at"></dd></div>
         </dl>
-        <button type="button" class="btn ghost" id="again">Make another payment</button>
+        <div class="redir" id="redir" hidden></div>
+        <div class="btn-stack">
+          <button type="button" class="btn ghost" id="print-receipt">Print Receipt</button>
+          <button type="button" class="btn" id="return-home">Return to Home</button>
+        </div>
+      </div>
+
+      <!-- Failed / Canceled -->
+      <div class="done" id="failed" hidden aria-live="polite">
+        <div class="tick fail" aria-hidden="true">!</div>
+        <h2 id="fail-title">Payment not completed</h2>
+        <p id="fail-reason">The payment could not be verified. You have not been charged.</p>
+        <dl class="detail">
+          <div><dt>Transaction reference</dt><dd class="mono" id="fail-ref">—</dd></div>
+          <div><dt>Status</dt><dd><span class="status-pill failed" id="fail-status">Failed</span></dd></div>
+        </dl>
+        <div class="btn-stack">
+          <button type="button" class="btn" id="retry-payment">Retry Payment</button>
+          <button type="button" class="btn ghost" id="fail-home">Return to Home</button>
+        </div>
       </div>
     </div>
   </section>
-
 </main>
 
+<footer class="payment-footer" id="payment-footer" aria-label="Supported payment methods">
+  <div class="payment-footer-inner">
+    <span class="brandbar-label">Supported payment methods</span>
+    <ul class="brandbar-list">
+      <li class="plogo" data-brand="paypal" hidden>
+        <img src="/assets/brands/paypal.svg" alt="PayPal" width="84" height="24">
+      </li>
+      <li class="plogo" data-brand="visa" hidden>
+        <img src="/assets/brands/visa.svg" alt="Visa" width="72" height="24">
+      </li>
+      <li class="plogo" data-brand="mastercard" hidden>
+        <img src="/assets/brands/mastercard.svg" alt="Mastercard" width="72" height="24">
+      </li>
+      <li class="plogo" data-brand="amex" hidden>
+        <img src="/assets/brands/amex.svg" alt="American Express" width="72" height="24">
+      </li>
+    </ul>
+    <p class="brandbar-empty" id="brandbar-empty" hidden>No live payment providers are currently configured.</p>
+  </div>
+</footer>
 
-<script src="/cards.js"></script>
+<script src="/brands.js"></script>
 <script src="/form.js"></script>
 </body>
 </html>
