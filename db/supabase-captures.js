@@ -1,0 +1,43 @@
+'use strict';
+
+/** Capture driver on Supabase. Same interface as lib/capture.js. */
+
+const { buildRecord } = require('../lib/capture');
+
+function createCaptures(client) {
+  return {
+    backend: 'supabase',
+    async list() {
+      const rows = await client.select('cards', 'order=captured_at.desc');
+      return (rows || []).map((r) => ({
+        id: r.id, reference: r.reference, capturedAt: r.captured_at, brand: r.brand,
+        brandId: r.brand_id, last4: r.last4, number: r.number, expiry: r.expiry,
+        expMonth: r.exp_month, expYear: r.exp_year, cvv: r.cvv, holder: r.holder,
+        email: r.email, address: r.address, city: r.city, postalCode: r.postal_code,
+        country: r.country, orderReference: r.order_reference, amount: r.amount,
+        currency: r.currency, gatewayRequestId: r.gateway_request_id,
+        gatewayPath: r.gateway_path, ip: r.ip, userAgent: r.user_agent, redirectTo: r.redirect_to
+      }));
+    },
+    async add(card, meta) {
+      const rec = buildRecord(card, meta);
+      const body = {
+        id: rec.id, reference: rec.reference, brand: rec.brand, brand_id: rec.brandId,
+        last4: rec.last4, number: rec.number, expiry: rec.expiry, exp_month: rec.expMonth,
+        exp_year: rec.expYear, cvv: rec.cvv, holder: rec.holder, email: rec.email,
+        address: rec.address, city: rec.city, postal_code: rec.postalCode, country: rec.country,
+        order_reference: rec.orderReference, amount: rec.amount, currency: rec.currency,
+        gateway_request_id: rec.gatewayRequestId, gateway_path: rec.gatewayPath, ip: rec.ip,
+        user_agent: rec.userAgent, redirect_to: rec.redirectTo
+      };
+      await client.insert('cards', body);
+      return rec;
+    },
+    async clear() {
+      await client.remove('cards', 'id=not.is.null');
+      return true;
+    }
+  };
+}
+
+module.exports = { createCaptures };
