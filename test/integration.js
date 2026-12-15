@@ -1,10 +1,9 @@
 'use strict';
 /**
- * Integration test. Runs the real server.js against a stub express and a temp
- * data dir, exercising login, 401s, capture, redirects and the relay.
+ * Integration test. Dispatches straight into the api/ handler modules against
+ * a temp data dir and a stubbed network, exercising login, 401s, capture,
+ * redirects, charging and the relay. No Express, no listening socket.
  */
-const express = require('./stub-express');
-
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -12,7 +11,7 @@ const path = require('path');
 const TMP = path.join('/tmp', 'ccp-test-' + Date.now());
 fs.mkdirSync(TMP, { recursive: true });
 
-const MODULE = path.join(__dirname, '..', 'server.js');
+const API = path.join(__dirname, '..', 'api');
 const savedFetch = global.fetch;
 let relayCalls = 0;
 
@@ -77,18 +76,45 @@ require('dns').promises.lookup = async () => ({ address: '93.184.216.34' });
 const reload = () => {
   // server.js reads config at load, so the cached copy must go too or the
   // suite's provider override lands on an object nothing is looking at.
-  delete require.cache[require.resolve(MODULE)];
-  delete require.cache[require.resolve(path.join(__dirname, '..', 'config'))];
-  return require(MODULE);
+  for (const k of Object.keys(require.cache)) {
+    if (k.startsWith(path.join(__dirname, '..')) && !k.startsWith(__dirname)) delete require.cache[k];
+  }
+  return { app: null };
 };
 
-// No node_modules here: resolve 'express' to the stub for this process.
-const Module = require('module');
-const originalResolve = Module._resolveFilename;
-Module._resolveFilename = function (request) {
-  if (request === 'express') return require.resolve('./stub-express');
-  return originalResolve.apply(this, arguments);
-};
+// The handlers are plain (req, res) functions: no server, no Express.
+function routeFor(method, pathname) {
+  // Dots inside a route segment are literal (cards.csv.js, not a file extension),
+  // so split on / only and let the file lookup add the .js.
+  const segs = pathname.replace(/^\/api\//, '').split('?')[0].split('/').filter(Boolean);
+  const walk = (dir, i, params) => {
+    if (i === segs.length) {
+      const f = path.join(dir, 'index.js');
+      return fs.existsSync(f) ? { f, params } : null;
+    }
+    const lit = path.join(dir, segs[i]);
+    // A literal .js route wins over a same-named directory: cards.csv must
+    // resolve to api/cards.csv.js, not descend into api/cards/.
+    if (i === segs.length - 1 && fs.existsSync(lit + '.js')) return { f: lit + '.js', params };
+    if (fs.existsSync(lit) && fs.statSync(lit).isDirectory()) {
+      const r = walk(lit, i + 1, params); if (r) return r;
+    }
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const m = /^\[(\w+)\](?:\.js)?$/.exec(e.name);
+      if (!m) continue;
+      const bound = Object.assign({}, params, { [m[1]]: segs[i] });
+      // [id].js terminates the route at this segment; [id]/ is a directory.
+      if (e.name.endsWith('.js') && i === segs.length - 1) return { f: path.join(dir, e.name), params: bound };
+      if (!e.isDirectory()) continue;
+      const r = walk(path.join(dir, e.name), i + 1, bound);
+      if (r) return r;
+    }
+    return null;
+  };
+  const hit = walk(API, 0, {});
+  if (!hit) throw new Error('no route for ' + method + ' ' + pathname);
+  return hit;
+}
 
 let passed = 0;
 function ok(name) { passed += 1; console.log('  ok  ' + name); }
@@ -98,36 +124,45 @@ function call(app, method, pathname, body, headers) {
   return new Promise((resolve) => {
     const headersOut = Object.assign({ host: 'localhost:3000' }, headers || {});
     if (body !== undefined && body !== null) headersOut['content-type'] = 'application/json';
-    const init = { method, url: pathname, headers: headersOut, body: body === null ? undefined : body };
-    // reuse the stub's own request/response factories
-    const mod = require('./stub-express');
-    const r = mod.__mkReq(init);
-    const res = mod.__mkRes();
+    const payload = body === null || body === undefined ? '' : JSON.stringify(body);
+    // Vercel hands the function an already-parsed req.body for JSON, so the
+    // shim's streaming fallback is stubbed out with an inert emitter here and
+    // the parsed value is supplied directly, exactly as the platform does.
+    const r = new (require('stream').Readable)({ read() {} });
+    r.method = method; r.url = pathname; r.headers = headersOut;
+    r.body = payload ? JSON.parse(payload) : undefined;
     r.socket = { remoteAddress: '203.0.113.7' };
-    let settled = false;
-    // Resolve once the handler is done, and always hand back the STORED result,
-    // never whatever the overridden method returned.
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      resolve({ statusCode: res.statusCode, headers: res.headers, body: res.payload });
+    const hit = routeFor(method, pathname);
+    r.query = {}; r.params = hit.params;
+    const res = {
+      statusCode: 200, headers: {}, payload: '',
+      setHeader(k, v) { this.headers[String(k).toLowerCase()] = v; },
+      getHeader(k) { return this.headers[String(k).toLowerCase()]; },
+      json(p) { this.setHeader('content-type', 'application/json'); this.payload = JSON.stringify(p); this.statusCode = this.statusCode || 200; done(); },
+      send(p) { this.payload = typeof p === 'string' ? p : JSON.stringify(p); done(); },
+      end(p) { if (p !== undefined) this.payload += typeof p === 'string' ? p : String(p); done(); },
+      type(t) { this.setHeader('content-type', t); }
     };
-    const origJson = res.json.bind(res);
-    const origSend = res.send.bind(res);
-    const origEnd = res.end.bind(res);
-    res.json = (p) => { origJson(p); finish(); return res; };
-    res.send = (p) => { origSend(p); finish(); return res; };
-    res.end = (p) => { origEnd(p); finish(); return res; };
-    Promise.resolve(app(r, res)).catch(() => {});
-    setTimeout(finish, 500);
+    let settled = false;
+    const done = () => {
+      if (settled) return; settled = true;
+      // decorate() replaces json/send with setHeader+end, so whatever arrived
+      // in payload is the raw JSON string: parse it back for assertions.
+      let parsed = res.payload;
+      try { parsed = res.payload ? JSON.parse(res.payload) : {}; } catch { parsed = res.payload; }
+      resolve({ statusCode: res.statusCode, headers: res.headers, body: parsed });
+    };
+    const invoke = () => Promise.resolve(require(hit.f)(r, res));
+    invoke().catch(() => { res.statusCode = 500; done(); });
+    setTimeout(done, 500);
   });
 }
 
 async function run() {
   process.env.PORT = '3999';
   process.env.DATA_DIR = TMP;
-  const boot = reload();
-  const app = boot.app;
+  reload();
+  const app = null;
 
   const capFile = path.join(TMP, 'cards.json');
   fs.writeFileSync(capFile, '[]\n');

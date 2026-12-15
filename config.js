@@ -30,6 +30,14 @@ const config = {
   supabasePublishableKey: env('SUPABASE_PUBLISHABLE_KEY', ''),
   databaseUrl: env('DATABASE_URL', ''),
 
+  // HMAC key for the session cookie. Blank generates a per-instance key, which
+  // is fine locally but signs everyone out on every cold start.
+  sessionSecret: env('SESSION_SECRET', ''),
+
+  // Set true when every request reaches the app over TLS (always the case on
+  // Vercel), so the session cookie gets Secure even without a proxy header.
+  forceHttps: env('FORCE_HTTPS', '').toLowerCase() === 'true' || Boolean(process.env.VERCEL),
+
   // Outbound relay behind /api/gateway.
   proxyTimeoutMs: Number(env('PROXY_TIMEOUT_MS', 8000)),
 
