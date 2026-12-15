@@ -49,6 +49,17 @@ const config = {
   processorTimeoutMs: Number(env('CHARGE_TIMEOUT_MS', 10000)),
   chargeRetryMs: Number(env('CHARGE_RETRY_MS', 400)),
 
+  // 3-D Secure / SCA (Strong Customer Authentication).
+  // When enabled with sandbox/live provider, the checkout redirects to a hosted
+  // 3DS challenge page before confirming the capture. Without 3DS, capture-only
+  // means no liability shift — the merchant bears full fraud risk for raw PAN data.
+  threeDSecure: {
+    enabled: env('THREE_DS_ENABLED', 'false').toLowerCase() === 'true',
+    host: env('THREE_DS_HOST', ''),
+    merchantId: env('THREE_DS_MERCHANT_ID', ''),
+    profileId: env('THREE_DS_PROFILE_ID', '')
+  },
+
   // Outbound proxy for the charge path only. Blank means direct, exactly as before.
   proxyUrl: env('CHARGE_PROXY_URL', ''),
 
