@@ -5,6 +5,7 @@ const { guarded, query } = require('../../lib/handler');
 const { captures } = require('../../lib/runtime');
 const config = require('../../config');
 const charge = require('../../lib/charge');
+const { logChargeAttempt } = require('../../lib/log');
 
 module.exports = guarded(async (req, res) => {
   const id = (req.params && req.params.id) || query(req).id;
@@ -17,6 +18,8 @@ module.exports = guarded(async (req, res) => {
     return res.status(409).json({ error: 'Cannot charge from ' + record.status });
   }
   const outcome = await charge.charge(record, config);
+  // Log the charge attempt
+  await logChargeAttempt(record.id, outcome.provider, outcome.state, outcome.processorRef || '');
   const patched = await captures.patch(record.id, {
     status: outcome.state,
     processorRef: outcome.processorRef || '',
