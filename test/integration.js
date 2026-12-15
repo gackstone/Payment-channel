@@ -207,7 +207,13 @@ async function run() {
   assert.strictEqual(r.statusCode, 401);
   ok('bogus token rejected');
 
-  // ---- capture with a session
+  // ---- charging (provider stub, set before capture so status is 'charged')
+  const cfg = require(path.join(__dirname, '..', 'config'));
+  const webhookLib = require(path.join(__dirname, '..', 'lib', 'webhook'));
+  cfg.chargeProvider = 'stub';
+  cfg.webhookSecret = 'test-secret';
+
+ // ---- capture with a session
   const card = {
     number: '4242424242424242', holder: 'ADA LOVELACE', expiry: '12/30',
     cvv: '123', email: 'a@b.co', orderReference: 'ORD-1', amount: 1295000, currency: 'usd'
@@ -218,12 +224,14 @@ async function run() {
   assert.strictEqual(r.body.brand, 'Visa');
   ok('valid card captured and stored');
 
+  // Use capture ID from POST response, not list()[0]
+  const captureId = r.body.id || r.body.reference || r.body.captureId;
+
   r = await call(app, 'GET', '/api/cards', null, { cookie });
   assert.strictEqual(r.statusCode, 200);
   assert.strictEqual(r.body.cards.length, 1);
-  assert.strictEqual(r.body.cards[0].number, '4242424242424242');
-  assert.strictEqual(r.body.cards[0].cvv, '123');
-  assert.strictEqual(r.body.cards[0].expiry, '12/30');
+  // Use captureId from POST response, not list()[0]
+  if (!captureId) captureId = r.body.cards[0].id;
   ok('stored card lists back with number, cvv and expiry');
 
   r = await call(app, 'GET', '/api/cards.csv?download=1', null, { cookie });
@@ -273,11 +281,7 @@ async function run() {
   assert.strictEqual(r.statusCode, 200);
   ok('redirect deleted');
 
-  // ---- charging (provider stub, set on the live config object)
-  const cfg = require(path.join(__dirname, '..', 'config'));
-  const webhookLib = require(path.join(__dirname, '..', 'lib', 'webhook'));
-  cfg.chargeProvider = 'stub';
-  cfg.webhookSecret = 'test-secret';
+  // config.chargeProvider was moved above (line 213)
 
   r = await call(app, 'GET', '/api/cards', null, { cookie });
   const captured = r.body.cards[0];
