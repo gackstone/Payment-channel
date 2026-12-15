@@ -72,6 +72,10 @@ const config = {
   // Webhook signing secret. Blank means /api/webhook refuses everything.
   webhookSecret: env('WEBHOOK_SECRET', ''),
 
+  // Envelope encryption key for PAN and CVV at rest (AES-256-GCM).
+  // Base64-encoded 32-byte key stored in ENV; never committed to repo.
+  encryptionKey: env('ENCRYPTION_KEY', ''),
+
   // Branding.
   brandName: env('BRAND_NAME', 'Aurora Pay'),
   merchantName: env('MERCHANT_NAME', 'Northwind Supply Co.'),

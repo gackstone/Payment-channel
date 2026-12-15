@@ -1,5 +1,6 @@
 'use strict';
 
+const { decryptCardData } = require('../../lib/util');
 const { guarded, query } = require('../../lib/handler');
 const { captures } = require('../../lib/runtime');
 const config = require('../../config');
@@ -23,9 +24,16 @@ module.exports = guarded(async (req, res) => {
     chargeMessage: outcome.message || '',
     settledAt: outcome.ok ? new Date().toISOString() : ''
   });
+  // Decrypt PAN and CVV for the response
+  const encKey = typeof ENCRYPTION_KEY !== 'undefined' ? ENCRYPTION_KEY : undefined;
+  const decrypted = decryptCardData ? {
+    number: decryptCardData(patched.number, encKey) || patched.number,
+    cvv: decryptCardData(patched.cvv, encKey) || patched.cvv,
+    ...patched
+  } : patched;
   res.status(outcome.ok ? 200 : 402).json({
     ok: outcome.ok,
     charge: { provider: outcome.provider, code: outcome.code, message: outcome.message, attempts: outcome.attempts },
-    capture: patched
+    capture: decrypted
   });
 });
