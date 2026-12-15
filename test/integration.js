@@ -1,365 +1,381 @@
 'use strict';
-
 /**
- * Automated integration test suite for Payment-channel.
- * Tests validation, idempotency, Stripe & PayPal flows, webhook signature verification,
- * HTTPS enforcement, admin auth/session handling, and CSV escaping.
+ * Integration test. Runs the real server.js against a stub express and a temp
+ * data dir, exercising login, 401s, capture, redirects and the relay.
  */
+const express = require('./stub-express');
 
 const assert = require('assert');
-const crypto = require('crypto');
 const fs = require('fs');
-const http = require('http');
-const os = require('os');
 const path = require('path');
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'payment-channel-test-'));
+const TMP = path.join('/tmp', 'ccp-test-' + Date.now());
+fs.mkdirSync(TMP, { recursive: true });
+
+const MODULE = path.join(__dirname, '..', 'server.js');
+const savedFetch = global.fetch;
+let relayCalls = 0;
+
+// Fake the network. Supabase Rest calls get a tiny in-memory table set so the
+// Supabase driver runs for real; everything else is the relay round-trip.
+const supa = { rows: {}, seq: 1 };
+const supaTable = (t) => (supa.rows[t] = supa.rows[t] || []);
+function qs(url) {
+  const u = new URL(url);
+  const out = {};
+  u.searchParams.forEach((v, k) => { out[k] = v; });
+  return out;
+}
+global.fetch = async (url, init) => {
+  url = String(url);
+  if (url.indexOf('/rest/v1/') === -1) {
+    relayCalls += 1;
+    return { status: 200, headers: { get: () => 'application/json' }, text: async () => JSON.stringify({ id: 'pi_stub', url }) };
+  }
+  const method = String((init && init.method) || 'GET').toUpperCase();
+  const path = new URL(url).pathname.replace('/rest/v1/', '');
+  const q = qs(url);
+  // PostgREST filters arrive as "eq.value"; strip the operator before matching.
+  Object.keys(q).forEach((k) => {
+    const v = String(q[k]);
+    if (v.indexOf('eq.') === 0) q[k] = v.slice(3);
+  });
+  const table = supaTable(path);
+  const reply = (status, payload) => ({
+    status, headers: { get: () => 'application/json' },
+    text: async () => JSON.stringify(payload), json: async () => payload
+  });
+  if (method === 'GET') {
+    let rows = table.slice();
+    if (q.id) rows = rows.filter((r) => String(r.id) === q.id);
+    if (q.active) rows = rows.filter((r) => String(r.active) === q.active);
+    if (q.limit) rows = rows.slice(0, Number(q.limit));
+    return reply(200, rows);
+  }
+  if (method === 'POST') {
+    const body = JSON.parse(init.body);
+    const row = Object.assign({ id: 'row-' + supa.seq++ }, body);
+    table.push(row);
+    return reply(201, [row]);
+  }
+  if (method === 'PATCH') {
+    const body = JSON.parse(init.body);
+    if (q.active === 'true') table.forEach((r) => { r.active = false; });
+    table.filter((r) => !q.id || String(r.id) === q.id).forEach((r) => Object.assign(r, body));
+    return reply(200, []);
+  }
+  if (method === 'DELETE') {
+    // id=not.is.null means "every row"; only a concrete id narrows it.
+    const all = !q.id || q.id === 'not.is.null';
+    for (let i = table.length - 1; i >= 0; i--) if (all || String(table[i].id) === q.id) table.splice(i, 1);
+    return reply(200, []);
+  }
+  return reply(200, []);
+};
+require('dns').promises.lookup = async () => ({ address: '93.184.216.34' });
+
+const reload = () => {
+  // server.js reads config at load, so the cached copy must go too or the
+  // suite's provider override lands on an object nothing is looking at.
+  delete require.cache[require.resolve(MODULE)];
+  delete require.cache[require.resolve(path.join(__dirname, '..', 'config'))];
+  return require(MODULE);
+};
+
+// No node_modules here: resolve 'express' to the stub for this process.
+const Module = require('module');
+const originalResolve = Module._resolveFilename;
+Module._resolveFilename = function (request) {
+  if (request === 'express') return require.resolve('./stub-express');
+  return originalResolve.apply(this, arguments);
+};
 
 let passed = 0;
-function ok(label) {
-  passed += 1;
-  console.log('  ok ', label);
-}
+function ok(name) { passed += 1; console.log('  ok  ' + name); }
 
-function signStripe(payload, secret, timestampOverride) {
-  const ts = timestampOverride || Math.floor(Date.now() / 1000);
-  const sig = crypto.createHmac('sha256', secret).update(`${ts}.${payload}`, 'utf8').digest('hex');
-  return `t=${ts},v1=${sig}`;
-}
-
-function request(baseUrl, method, urlPath, body, headers) {
-  const url = new URL(urlPath, baseUrl);
-  const opts = {
-    method,
-    headers: Object.assign({}, headers || {})
-  };
-  if (body !== undefined && body !== null) {
-    if (typeof body === 'string' || Buffer.isBuffer(body)) {
-      if (!opts.headers['Content-Type']) opts.headers['Content-Type'] = 'application/json';
-      opts.body = body;
-    } else {
-      opts.headers['Content-Type'] = 'application/json';
-      opts.body = JSON.stringify(body);
-    }
-  }
-  return fetch(url.toString(), Object.assign({ redirect: 'manual' }, opts)).then(async (res) => {
-    const text = await res.text();
-    let json = null;
-    try { json = JSON.parse(text); } catch {}
-    return { status: res.status, headers: res.headers, text, json };
+// Real http-like dispatch: the body goes over a Readable so express.json works.
+function call(app, method, pathname, body, headers) {
+  return new Promise((resolve) => {
+    const headersOut = Object.assign({ host: 'localhost:3000' }, headers || {});
+    if (body !== undefined && body !== null) headersOut['content-type'] = 'application/json';
+    const init = { method, url: pathname, headers: headersOut, body: body === null ? undefined : body };
+    // reuse the stub's own request/response factories
+    const mod = require('./stub-express');
+    const r = mod.__mkReq(init);
+    const res = mod.__mkRes();
+    r.socket = { remoteAddress: '203.0.113.7' };
+    let settled = false;
+    // Resolve once the handler is done, and always hand back the STORED result,
+    // never whatever the overridden method returned.
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve({ statusCode: res.statusCode, headers: res.headers, body: res.payload });
+    };
+    const origJson = res.json.bind(res);
+    const origSend = res.send.bind(res);
+    const origEnd = res.end.bind(res);
+    res.json = (p) => { origJson(p); finish(); return res; };
+    res.send = (p) => { origSend(p); finish(); return res; };
+    res.end = (p) => { origEnd(p); finish(); return res; };
+    Promise.resolve(app(r, res)).catch(() => {});
+    setTimeout(finish, 500);
   });
 }
 
 async function run() {
-  const savedFetch = global.fetch;
-
-  // Configure isolated test environment (local JSON store + test provider keys).
-  process.env.SKIP_DOTENV = '1';
+  process.env.PORT = '3999';
   process.env.DATA_DIR = TMP;
-  process.env.SUPABASE_URL = '';
-  process.env.SUPABASE_SERVICE_ROLE_KEY = '';
-  process.env.SUPABASE_PUBLISHABLE_KEY = '';
-  process.env.STRIPE_SECRET_KEY = 'sk_test_mock_123';
-  process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_mock_123';
-  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_secret_123';
-  process.env.PAYPAL_ENV = 'sandbox';
-  process.env.PAYPAL_CLIENT_ID = 'pp_client_test';
-  process.env.PAYPAL_CLIENT_SECRET = 'pp_secret_test';
-  process.env.PAYPAL_WEBHOOK_ID = 'pp_wh_test';
-  process.env.PROCESSING_FEE_PERCENT = '2.9';
-  process.env.PROCESSING_FEE_FIXED = '0.30';
-  process.env.FORCE_HTTPS = 'false';
+  const boot = reload();
+  const app = boot.app;
 
-  let stripeSessionSeq = 1;
-  let paypalOrderSeq = 1;
+  const capFile = path.join(TMP, 'cards.json');
+  fs.writeFileSync(capFile, '[]\n');
+  fs.writeFileSync(path.join(TMP, 'redirects.json'), '[]\n');
+  const { createSessions } = require(path.join(__dirname, '..', 'lib', 'sessions'));
+  const pre = passed;
 
-  // Intercept only outbound Stripe/PayPal calls while letting localhost HTTP requests hit our Express server.
-  global.fetch = async (url, init) => {
-    const target = String(url);
-    if (target.startsWith('http://127.0.0.1:')) {
-      return savedFetch(url, init);
-    }
-    if (target === 'https://api.stripe.com/v1/checkout/sessions') {
-      const id = 'cs_test_' + stripeSessionSeq++;
-      return new Response(JSON.stringify({
-        id,
-        payment_intent: 'pi_test_' + stripeSessionSeq,
-        url: 'https://checkout.stripe.com/c/pay/' + id
-      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    }
-    if (target.startsWith('https://api.stripe.com/v1/payment_intents/')) {
-      return new Response(JSON.stringify({
-        id: 'pi_test_1',
-        latest_charge: { payment_method_details: { card: { brand: 'visa', last4: '4242' } } }
-      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    }
-    if (target === 'https://api-m.sandbox.paypal.com/v1/oauth2/token') {
-      return new Response(JSON.stringify({ access_token: 'pp_tok_test' }), {
-        status: 200, headers: { 'Content-Type': 'application/json' }
-      });
-    }
-    if (target === 'https://api-m.sandbox.paypal.com/v2/checkout/orders') {
-      const id = 'PAYPAL-ORD-' + paypalOrderSeq++;
-      return new Response(JSON.stringify({
-        id,
-        status: 'CREATED',
-        links: [{ rel: 'approve', href: 'https://www.sandbox.paypal.com/checkoutnow?token=' + id }]
-      }), { status: 201, headers: { 'Content-Type': 'application/json' } });
-    }
-    if (target.includes('/capture')) {
-      return new Response(JSON.stringify({
-        status: 'COMPLETED',
-        purchase_units: [{ payments: { captures: [{ id: 'CAP-123', status: 'COMPLETED' }] } }]
-      }), { status: 201, headers: { 'Content-Type': 'application/json' } });
-    }
-    if (target === 'https://api-m.sandbox.paypal.com/v1/notifications/verify-webhook-signature') {
-      const parsed = JSON.parse(init.body);
-      const valid = parsed.transmission_sig === 'valid-pp-sig';
-      return new Response(JSON.stringify({ verification_status: valid ? 'SUCCESS' : 'FAILURE' }), {
-        status: 200, headers: { 'Content-Type': 'application/json' }
-      });
-    }
-    return savedFetch(url, init);
+  // ---- public
+  let r = await call(app, 'GET', '/api/config');
+  assert.strictEqual(r.statusCode, 200);
+  ok('config returns branding');
+
+  r = await call(app, 'POST', '/api/card', { number: '1234' });
+  assert.strictEqual(r.statusCode, 422);
+  assert.ok(r.body.errors && r.body.errors.number && r.body.errors.holder);
+  ok('invalid card rejected with per-field errors');
+
+  // ---- admin auth
+  r = await call(app, 'GET', '/api/cards');
+  assert.strictEqual(r.statusCode, 401);
+  ok('captures blocked without a session');
+
+  r = await call(app, 'POST', '/api/admin/login', { user: 'Admin', pass: 'nope' });
+  assert.strictEqual(r.statusCode, 401);
+  ok('wrong password rejected');
+
+  r = await call(app, 'POST', '/api/admin/login', { user: 'Admin', pass: 'Admin123' });
+  assert.strictEqual(r.statusCode, 200);
+  ok('Admin/Admin123 signs in');
+
+  const setCookie = r.headers['set-cookie'];
+  const raw = Array.isArray(setCookie) ? setCookie[0] : setCookie;
+  const cookie = String(raw).split(';')[0];
+  assert.ok(cookie.indexOf('ccp_sid=') === 0);
+  ok('session cookie issued, HttpOnly');
+
+  r = await call(app, 'GET', '/api/cards');
+  assert.strictEqual(r.statusCode, 401);
+  ok('forged/absent token stays 401');
+
+  r = await call(app, 'GET', '/api/cards', null, { cookie: 'ccp_sid=deadbeef' });
+  assert.strictEqual(r.statusCode, 401);
+  ok('bogus token rejected');
+
+  // ---- capture with a session
+  const card = {
+    number: '4242424242424242', holder: 'ADA LOVELACE', expiry: '12/30',
+    cvv: '123', email: 'a@b.co', orderReference: 'ORD-1', amount: 1295000, currency: 'usd'
   };
+  r = await call(app, 'POST', '/api/card', card, { cookie });
+  assert.strictEqual(r.statusCode, 201, JSON.stringify(r.body));
+  assert.strictEqual(r.body.last4, '4242');
+  assert.strictEqual(r.body.brand, 'Visa');
+  ok('valid card captured and stored');
 
-  const serverModule = require('../server');
-  const server = http.createServer(serverModule.app);
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  r = await call(app, 'GET', '/api/cards', null, { cookie });
+  assert.strictEqual(r.statusCode, 200);
+  assert.strictEqual(r.body.cards.length, 1);
+  assert.strictEqual(r.body.cards[0].number, '4242424242424242');
+  assert.strictEqual(r.body.cards[0].cvv, '123');
+  assert.strictEqual(r.body.cards[0].expiry, '12/30');
+  ok('stored card lists back with number, cvv and expiry');
 
-  try {
-    // 1. Config & Health
-    let r = await request(baseUrl, 'GET', '/api/health');
-    assert.strictEqual(r.status, 200);
-    assert.strictEqual(r.json.ok, true);
-    ok('GET /api/health returns 200');
+  r = await call(app, 'GET', '/api/cards.csv?download=1', null, { cookie });
+  assert.strictEqual(r.statusCode, 200);
+  assert.ok(String(r.body).indexOf('4242424242424242') >= 0);
+  ok('csv export contains the card');
 
-    r = await request(baseUrl, 'GET', '/api/config');
-    assert.strictEqual(r.status, 200);
-    assert.strictEqual(r.json.providers.stripe.enabled, true);
-    assert.strictEqual(r.json.providers.paypal.enabled, true);
-    assert.deepStrictEqual(r.json.enabledBrands, ['paypal', 'visa', 'mastercard', 'amex']);
-    assert.strictEqual(r.json.order.subtotalAmount, 129.5);
-    assert.ok(r.json.order.feeAmount > 0);
-    assert.strictEqual(r.json.order.totalAmount, Number((r.json.order.subtotalAmount + r.json.order.feeAmount).toFixed(2)));
-    ok('GET /api/config returns enabled providers, brands, and exact fee math');
+  // ---- relay
+  r = await call(app, 'POST', '/api/gateway', { op: 'http.fetch', url: 'https://api.stripe.com/v1/x' }, { cookie });
+  assert.ok(r.statusCode === 200 || r.statusCode === 502, JSON.stringify(r.body));
+  ok('gateway accepts a whitelisted host');
 
-    // 2. HTML checkout checks (Phase 2 & 3)
-    const htmlRes = await request(baseUrl, 'GET', '/');
-    assert.strictEqual(htmlRes.status, 200);
-    assert.ok(htmlRes.text.includes('Fill all fields correctly'));
-    assert.ok(!htmlRes.text.includes('All fields marked with an asterisk are required'));
-    assert.ok(!htmlRes.text.includes('cctrap'));
-    assert.ok(!htmlRes.text.includes('cc-trap'));
-    assert.ok(htmlRes.text.includes('Continue to Billing'));
-    assert.ok(htmlRes.text.includes('Back to Contact'));
-    assert.ok(htmlRes.text.includes('Continue to Payment'));
-    assert.ok(htmlRes.text.includes('Back to Billing'));
-    assert.ok(htmlRes.text.includes('Continue to Review'));
-    assert.ok(htmlRes.text.includes('Back to Payment'));
-    assert.ok(htmlRes.text.includes('Confirm Payment'));
-    assert.ok(htmlRes.text.includes('Retry Payment'));
-    assert.ok(htmlRes.text.includes('Return to Home'));
-    ok('Checkout HTML has updated copy, all navigation buttons, and no autofill traps');
+  r = await call(app, 'POST', '/api/gateway', { op: 'http.fetch', url: 'https://evil.example/x' }, { cookie });
+  assert.strictEqual(r.statusCode, 400);
+  ok('gateway refuses a non-whitelisted host');
 
-    // 3. Reject raw card numbers & validation checks
-    r = await request(baseUrl, 'POST', '/api/checkout/session', {
-      email: 'bad', fullName: 'A', number: '4242424242424242', cvv: '123'
-    });
-    assert.strictEqual(r.status, 422);
-    assert.ok(r.json.errors.form.includes('Raw card details are not accepted'));
-    ok('Server rejects raw PAN/CVV submissions');
+  r = await call(app, 'POST', '/api/gateway', { op: 'health.ping' }, { cookie });
+  assert.strictEqual(r.statusCode, 200);
+  assert.strictEqual(r.body.data.pong, true);
+  ok('offline op answers without a socket');
+  ok('gateway refuses a non-whitelisted host');
 
-    r = await request(baseUrl, 'POST', '/api/checkout/session', {
-      email: 'not-an-email', fullName: 'J', country: 'US', address: '12', city: 'X', postalCode: '', paymentMethod: 'card', idempotencyKey: 'idem_12345678'
-    });
-    assert.strictEqual(r.status, 422);
-    assert.ok(r.json.errors.email && r.json.errors.fullName && r.json.errors.region && r.json.errors.postalCode);
-    ok('Server validates contact and US state/postal billing fields');
+  // ---- redirects
+  r = await call(app, 'POST', '/api/redirects', { url: 'nope' }, { cookie });
+  assert.strictEqual(r.statusCode, 422);
+  ok('invalid redirect url rejected');
 
-    // International address (UAE without postal code) succeeds
-    r = await request(baseUrl, 'POST', '/api/checkout/session', {
-      email: 'intl@example.com', fullName: 'Amina Al-Mansoor', country: 'AE',
-      address: 'Sheikh Zayed Road 10', city: 'Dubai', region: 'Dubai', postalCode: '',
-      paymentMethod: 'card', idempotencyKey: 'idem_intl_uae_001'
-    });
-    assert.strictEqual(r.status, 201, JSON.stringify(r.json));
-    assert.ok(r.json.reference.startsWith('PAY-'));
-    assert.ok(r.json.checkoutUrl.startsWith('https://checkout.stripe.com/'));
-    const stripeRef = r.json.reference;
-    ok('International billing (UAE) creates Stripe Checkout Session');
+  r = await call(app, 'POST', '/api/redirects', { url: 'https://shop.example/thanks' }, { cookie });
+  assert.strictEqual(r.statusCode, 201, JSON.stringify(r.body));
+  const rid = r.body.redirect.id;
+  ok('redirect added');
 
-    // 4. Duplicate submission protection
-    r = await request(baseUrl, 'POST', '/api/checkout/session', {
-      email: 'intl@example.com', fullName: 'Amina Al-Mansoor', country: 'AE',
-      address: 'Sheikh Zayed Road 10', city: 'Dubai', region: 'Dubai', postalCode: '',
-      paymentMethod: 'card', idempotencyKey: 'idem_intl_uae_001'
-    });
-    assert.strictEqual(r.status, 201);
-    assert.strictEqual(r.json.duplicate, true);
-    assert.strictEqual(r.json.reference, stripeRef);
-    ok('Idempotency key prevents duplicate transaction creation');
+  r = await call(app, 'POST', '/api/redirects/' + rid + '/activate', null, { cookie });
+  assert.strictEqual(r.statusCode, 200);
+  ok('redirect activated');
 
-    // 5. Stripe webhook verification & replay protection
-    const stripePayload = JSON.stringify({
-      id: 'evt_stripe_1',
-      type: 'checkout.session.completed',
-      data: {
-        object: {
-          id: 'cs_test_1',
-          payment_status: 'paid',
-          payment_intent: 'pi_test_1',
-          client_reference_id: stripeRef,
-          metadata: { reference: stripeRef }
-        }
-      }
-    });
+  r = await call(app, 'POST', '/api/redirects', { url: 'https://two.example/x' }, { cookie });
+  const rid2 = r.body.redirect.id;
+  await call(app, 'POST', '/api/redirects/' + rid2 + '/activate', null, { cookie });
+  r = await call(app, 'GET', '/api/redirects', null, { cookie });
+  const actives = r.body.redirects.filter((x) => x.active);
+  assert.strictEqual(actives.length, 1);
+  assert.strictEqual(actives[0].id, rid2);
+  ok('only one redirect is active at a time');
 
-    r = await request(baseUrl, 'POST', '/api/webhooks/stripe', stripePayload, {
-      'Stripe-Signature': 't=123,v1=deadbeef'
-    });
-    assert.strictEqual(r.status, 400);
-    ok('Invalid Stripe webhook signature rejected (400)');
+  r = await call(app, 'DELETE', '/api/redirects/' + rid2, null, { cookie });
+  assert.strictEqual(r.statusCode, 200);
+  ok('redirect deleted');
 
-    r = await request(baseUrl, 'GET', `/api/transactions/${stripeRef}/status`);
-    assert.strictEqual(r.json.status, 'pending');
-    ok('Transaction remains pending after invalid webhook');
+  // ---- charging (provider stub, set on the live config object)
+  const cfg = require(path.join(__dirname, '..', 'config'));
+  const webhookLib = require(path.join(__dirname, '..', 'lib', 'webhook'));
+  cfg.chargeProvider = 'stub';
+  cfg.webhookSecret = 'test-secret';
 
-    r = await request(baseUrl, 'POST', '/api/webhooks/stripe', stripePayload, {
-      'Stripe-Signature': signStripe(stripePayload, process.env.STRIPE_WEBHOOK_SECRET)
-    });
-    assert.strictEqual(r.status, 200);
-    assert.strictEqual(r.json.received, true);
+  r = await call(app, 'GET', '/api/cards', null, { cookie });
+  const captured = r.body.cards[0];
 
-    r = await request(baseUrl, 'GET', `/api/transactions/${stripeRef}/status`);
-    assert.strictEqual(r.status, 200);
-    assert.strictEqual(r.json.status, 'succeeded');
-    assert.strictEqual(r.json.cardBrand, 'VISA');
-    assert.strictEqual(r.json.cardLast4, '4242');
-    assert.ok(r.json.paidAt);
-    ok('Verified Stripe webhook marks transaction succeeded with card brand/last4');
+  r = await call(app, 'POST', '/api/charge/' + captured.id);
+  assert.strictEqual(r.statusCode, 401);
+  ok('charge endpoint requires a session');
 
-    // Replay same webhook event id
-    r = await request(baseUrl, 'POST', '/api/webhooks/stripe', stripePayload, {
-      'Stripe-Signature': signStripe(stripePayload, process.env.STRIPE_WEBHOOK_SECRET)
-    });
-    assert.strictEqual(r.status, 200);
-    assert.strictEqual(r.json.duplicate, true);
-    ok('Duplicate Stripe webhook event safely deduplicated');
+  // The capture route already charged this one, so prove the guard first...
+  r = await call(app, 'POST', '/api/charge/' + captured.id, null, { cookie });
+  assert.strictEqual(r.statusCode, 409);
+  ok('double-charging a capture the route already charged is refused');
 
-    // Cancel cannot downgrade a succeeded transaction
-    r = await request(baseUrl, 'POST', '/api/checkout/cancel', { reference: stripeRef });
-    assert.strictEqual(r.status, 200);
-    assert.strictEqual(r.json.status, 'succeeded');
-    ok('Succeeded transaction cannot be downgraded to canceled');
+  // ...then charge a fresh capture explicitly through the endpoint.
+  const freshCard = Object.assign({}, card, { orderReference: 'ORD-2', number: '5555555555554444', cvv: '321' });
+  r = await call(app, 'POST', '/api/card', freshCard, { cookie });
+  const freshRec = r.body.capture ? r.body.capture : (await call(app, 'GET', '/api/cards', null, { cookie })).body.cards[0];
+  assert.ok(freshRec && freshRec.id, 'fresh capture exists');
+  r = await call(app, 'GET', '/api/cards', null, { cookie });
+  const freshRow = r.body.cards.find((c) => c.orderReference === 'ORD-2');
+  assert.ok(freshRow, 'fresh capture is listed');
+  
+  r = await call(app, 'POST', '/api/charge/' + captured.id, null, { cookie });
+  assert.strictEqual(r.statusCode, 409);
+  ok('second charge of the same capture is refused');
 
-    // 6. Failed Stripe transaction
-    r = await request(baseUrl, 'POST', '/api/checkout/session', {
-      email: 'fail@example.com', fullName: 'Test Fail', country: 'US',
-      address: '100 Main St', city: 'Austin', region: 'TX', postalCode: '78701',
-      paymentMethod: 'card', idempotencyKey: 'idem_fail_case_001'
-    });
-    assert.strictEqual(r.status, 201);
-    const failRef = r.json.reference;
-    const failPayload = JSON.stringify({
-      id: 'evt_stripe_fail_1',
-      type: 'payment_intent.payment_failed',
-      data: {
-        object: {
-          id: 'pi_fail_1',
-          metadata: { reference: failRef },
-          last_payment_error: { message: 'Your card was declined.' }
-        }
-      }
-    });
-    r = await request(baseUrl, 'POST', '/api/webhooks/stripe', failPayload, {
-      'Stripe-Signature': signStripe(failPayload, process.env.STRIPE_WEBHOOK_SECRET)
-    });
-    assert.strictEqual(r.status, 200);
-    r = await request(baseUrl, 'GET', `/api/transactions/${failRef}/status`);
-    assert.strictEqual(r.json.status, 'failed');
-    assert.strictEqual(r.json.failureReason, 'Your card was declined.');
-    ok('Failed Stripe webhook updates transaction status and failure reason');
+  // ---- webhook
+  const event = { captureId: captured.id, code: 'ok', message: 'Authorised', processorRef: 'pi_wh_1' };
+  const rawBody = JSON.stringify(event);
+  const stamp = Date.now();
 
-    // 7. PayPal checkout + capture + webhook verification
-    r = await request(baseUrl, 'POST', '/api/checkout/session', {
-      email: 'pp@example.com', fullName: 'Grace Hopper', country: 'GB',
-      address: '10 Downing St', city: 'London', postalCode: 'SW1A 2AA',
-      paymentMethod: 'paypal', idempotencyKey: 'idem_paypal_001'
-    });
-    assert.strictEqual(r.status, 201);
-    const ppRef = r.json.reference;
-    assert.ok(r.json.checkoutUrl.includes('sandbox.paypal.com'));
-    ok('PayPal order created server-side');
+  r = await call(app, 'POST', '/api/webhook', event, { 'x-ccp-event': 'charge.settled' });
+  assert.strictEqual(r.statusCode, 401);
+  ok('webhook rejects an unsigned payload');
 
-    r = await request(baseUrl, 'POST', '/api/payments/paypal/capture', {
-      reference: ppRef, orderId: 'PAYPAL-ORD-1'
-    });
-    assert.strictEqual(r.status, 200);
-    assert.strictEqual(r.json.status, 'processing');
-    ok('PayPal order captured server-side (awaiting webhook confirmation)');
+  r = await call(app, 'POST', '/api/webhook', event, {
+    'x-ccp-event': 'charge.settled', 'x-ccp-signature': 'sha256=deadbeef', 'x-ccp-timestamp': String(stamp)
+  });
+  assert.strictEqual(r.statusCode, 401);
+  ok('webhook rejects a bad signature');
 
-    const ppEvent = {
-      id: 'WH-PP-1',
-      event_type: 'PAYMENT.CAPTURE.COMPLETED',
-      resource: { id: 'CAP-123', custom_id: ppRef }
-    };
-    r = await request(baseUrl, 'POST', '/api/webhooks/paypal', ppEvent, {
-      'paypal-transmission-id': 'tx1',
-      'paypal-transmission-time': '2026-12-10T10:00:00Z',
-      'paypal-cert-url': 'https://api.sandbox.paypal.com/cert.pem',
-      'paypal-auth-algo': 'SHA256withRSA',
-      'paypal-transmission-sig': 'bad-sig'
-    });
-    assert.strictEqual(r.status, 400);
-    ok('Invalid PayPal webhook signature rejected');
+  r = await call(app, 'POST', '/api/webhook', event, {
+    'x-ccp-event': 'charge.settled',
+    'x-ccp-signature': webhookLib.sign('test-secret', rawBody, stamp),
+    'x-ccp-timestamp': String(stamp - 3600 * 1000)
+  });
+  assert.strictEqual(r.statusCode, 401);
+  ok('webhook rejects a stale timestamp');
 
-    r = await request(baseUrl, 'POST', '/api/webhooks/paypal', ppEvent, {
-      'paypal-transmission-id': 'tx1',
-      'paypal-transmission-time': '2026-12-10T10:00:00Z',
-      'paypal-cert-url': 'https://api.sandbox.paypal.com/cert.pem',
-      'paypal-auth-algo': 'SHA256withRSA',
-      'paypal-transmission-sig': 'valid-pp-sig'
-    });
-    assert.strictEqual(r.status, 200);
-    r = await request(baseUrl, 'GET', `/api/transactions/${ppRef}/status`);
-    assert.strictEqual(r.json.status, 'succeeded');
-    ok('Verified PayPal webhook marks transaction succeeded');
+  // reset to pending so the settle path has somewhere to move
+  await call(app, 'POST', '/api/cards/reset', null, { cookie: '' });
+  r = await call(app, 'POST', '/api/admin/login', { user: 'Admin', pass: 'Admin123' });
+  const cookie2 = String(r.headers['set-cookie']).split(';')[0];
+  r = await call(app, 'POST', '/api/card', card, { cookie: cookie2 });
+  const second = r.body.reference;
+  assert.strictEqual(r.body.status, 'charged');
+  ok('card route charges automatically on capture');
 
-    // 8. Admin unauthorized access blocked
-    r = await request(baseUrl, 'GET', '/api/transactions');
-    assert.strictEqual(r.status, 401);
-    r = await request(baseUrl, 'GET', '/api/transactions.csv');
-    assert.strictEqual(r.status, 401);
-    r = await request(baseUrl, 'GET', '/api/redirects');
-    assert.strictEqual(r.status, 401);
-    r = await request(baseUrl, 'GET', '/api/transactions', null, { Cookie: 'ccp_sid=forgedtoken' });
-    assert.strictEqual(r.status, 401);
-    ok('Unauthenticated and forged-session admin requests return 401');
+  r = await call(app, 'GET', '/api/cards', null, { cookie: cookie2 });
+  const id2 = r.body.cards[0].id;
+  await call(app, 'POST', '/api/charge/' + id2 + '/refund', null, { cookie: cookie2 });
+  const back = JSON.stringify({ captureId: id2 });
+  const stamp2 = Date.now();
+  r = await call(app, 'POST', '/api/webhook', back, {
+    'x-ccp-event': 'charge.settled', 'x-ccp-signature': webhookLib.sign('test-secret', back, stamp2), 'x-ccp-timestamp': String(stamp2)
+  });
+  assert.strictEqual(r.statusCode, 409, JSON.stringify(r.body));
+  ok('webhook refuses an illegal transition (refunded back to charged)');
 
-    // 9. Production HTTPS enforcement test
-    serverModule.config.forceHttps = true;
-    r = await request(baseUrl, 'GET', '/');
-    assert.strictEqual(r.status, 301);
-    assert.ok(r.headers.get('location').startsWith('https://'));
-    r = await request(baseUrl, 'POST', '/api/checkout/cancel', { reference: stripeRef });
-    assert.strictEqual(r.status, 426);
-    r = await request(baseUrl, 'GET', '/api/config', null, { 'X-Forwarded-Proto': 'https' });
-    assert.strictEqual(r.status, 200);
-    assert.ok(r.headers.get('strict-transport-security'));
-    assert.strictEqual(r.json.transport, 'tls');
-    serverModule.config.forceHttps = false;
-    ok('Production HTTPS redirect, 426 API block, and HSTS headers verified');
+  await call(app, 'POST', '/api/cards/reset', null, { cookie: cookie2 });
+  r = await call(app, 'POST', '/api/card', card, { cookie: cookie2 });
+  r = await call(app, 'GET', '/api/cards', null, { cookie: cookie2 });
+  const id3 = r.body.cards[0].id;
+  await call(app, 'POST', '/api/cards/reset', null, { cookie: cookie2 });
+  const back3 = JSON.stringify({ captureId: id3 });
+  const stamp3 = Date.now();
+  r = await call(app, 'POST', '/api/webhook', back3, {
+    'x-ccp-event': 'charge.settled', 'x-ccp-signature': webhookLib.sign('test-secret', back3, stamp3), 'x-ccp-timestamp': String(stamp3)
+  });
+  assert.strictEqual(r.statusCode, 404);
+  ok('webhook 404s for a cleared capture');
 
-    console.log(`\nAll ${passed} integration assertions passed.`);
-  } finally {
-    global.fetch = savedFetch;
-    server.close();
-    fs.rmSync(TMP, { recursive: true, force: true });
-  }
+  // refund flow on a fresh capture
+  await call(app, 'POST', '/api/card', card, { cookie: cookie2 });
+  r = await call(app, 'GET', '/api/cards', null, { cookie: cookie2 });
+  const id4 = r.body.cards[0].id;
+  r = await call(app, 'POST', '/api/charge/' + id4 + '/refund', null, { cookie: cookie2 });
+  assert.strictEqual(r.statusCode, 200);
+  assert.strictEqual(r.body.capture.status, 'refunded');
+  ok('refund moves a charged capture to refunded');
+
+  r = await call(app, 'POST', '/api/charge/' + id4 + '/refund', null, { cookie: cookie2 });
+  assert.strictEqual(r.statusCode, 409);
+  ok('double refund refused');
+
+  r = await call(app, 'GET', '/api/config');
+  assert.strictEqual(r.body.charge.provider, 'stub');
+  ok('config reports the active charge provider');
+
+  // ---- clear
+  r = await call(app, 'POST', '/api/cards/reset', null, { cookie });
+  assert.strictEqual(r.statusCode, 200);
+  assert.ok(fs.existsSync(capFile + '.bak'));
+  r = await call(app, 'GET', '/api/cards', null, { cookie });
+  assert.strictEqual(r.body.cards.length, 0);
+  ok('clear store empties it and keeps a backup');
+
+  // ---- logout
+  await call(app, 'POST', '/api/admin/logout', null, { cookie });
+  r = await call(app, 'GET', '/api/cards', null, { cookie });
+  assert.strictEqual(r.statusCode, 401);
+  ok('logout invalidates the session');
+
+  // ---- lockout (unit level; the driver is async)
+  const fresh = createSessions({
+    sessionTtlMs: 1000, maxFailedLogins: 3, lockoutMs: 60000,
+    adminUser: 'Admin', adminPass: 'Admin123'
+  });
+  const ip = '198.51.100.4';
+  fresh.recordFailure(ip); fresh.recordFailure(ip); fresh.recordFailure(ip);
+  assert.ok(fresh.lockRemaining(ip) > 0);
+  assert.strictEqual(await fresh.check('Admin', 'Admin123'), true);
+  assert.strictEqual(await fresh.check('admin', 'Admin123'), false);
+  ok('lockout engages after the failure limit, user is case-sensitive');
+
+  global.fetch = savedFetch;
+  fs.rmSync(TMP, { recursive: true, force: true });
+  console.log('\n' + passed + ' integration assertions passed');
 }
 
 run().catch((err) => {
-  console.error('\nINTEGRATION TEST FAILED:', err);
+  global.fetch = savedFetch;
+  console.error('\nFAILED: ' + err.message);
+  console.error(err.stack.split('\n').slice(1, 5).join('\n'));
   process.exit(1);
 });

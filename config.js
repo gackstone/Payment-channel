@@ -1,8 +1,9 @@
 'use strict';
 
 /**
- * Central configuration loaded from environment variables.
- * Never hardcode secrets or administrator credentials in source code.
+ * Central configuration. Everything here can be overridden by an environment
+ * variable (the variable name is given next to each value), so a live deploy
+ * never needs a code edit.
  */
 
 function env(name, fallback) {
@@ -10,76 +11,59 @@ function env(name, fallback) {
   return value === undefined || value === '' ? fallback : value;
 }
 
-const nodeEnv = env('NODE_ENV', 'development');
-const stripeSecretKey = env('STRIPE_SECRET_KEY', '');
-const stripePublishableKey = env('STRIPE_PUBLISHABLE_KEY', '');
-const stripeWebhookSecret = env('STRIPE_WEBHOOK_SECRET', '');
-const paypalClientId = env('PAYPAL_CLIENT_ID', '');
-const paypalClientSecret = env('PAYPAL_CLIENT_SECRET', '');
-const paypalWebhookId = env('PAYPAL_WEBHOOK_ID', '');
-const paypalEnv = env('PAYPAL_ENV', 'sandbox') === 'live' ? 'live' : 'sandbox';
-
-const stripeEnabled = Boolean(stripeSecretKey && stripeWebhookSecret);
-const paypalEnabled = Boolean(paypalClientId && paypalClientSecret && paypalWebhookId);
-
-const enabledBrands = [];
-if (paypalEnabled) enabledBrands.push('paypal');
-if (stripeEnabled) enabledBrands.push('visa', 'mastercard', 'amex');
-
 const config = {
-  nodeEnv,
-  isProduction: nodeEnv === 'production',
-  forceHttps: env('FORCE_HTTPS', '') === 'true' || nodeEnv === 'production',
-  trustProxy: Number(env('TRUST_PROXY', 1)),
   port: Number(env('PORT', 3000)),
   host: env('HOST', '0.0.0.0'),
-  appUrl: env('APP_URL', '').replace(/\/+$/, ''),
 
-  // Optional native TLS certificates (for direct HTTPS without a reverse proxy).
-  tlsKeyPath: env('TLS_KEY_PATH', ''),
-  tlsCertPath: env('TLS_CERT_PATH', ''),
+  // Root admin credentials. Change them before this goes live.
+  adminUser: env('ADMIN_USER', 'Admin'),
+  adminPass: env('ADMIN_PASS', 'Admin123'),
 
-  // Session & rate-limiting settings.
-  sessionSecret: env('SESSION_SECRET', ''),
+  // Session settings.
   sessionTtlMs: Number(env('SESSION_TTL_MINUTES', 120)) * 60 * 1000,
   maxFailedLogins: Number(env('MAX_FAILED_LOGINS', 5)),
   lockoutMs: Number(env('LOCKOUT_MINUTES', 15)) * 60 * 1000,
 
-  // Supabase backend configuration.
-  supabaseUrl: env('SUPABASE_URL', '').replace(/\/+$/, ''),
+  // Supabase. Blank means the JSON file store is used.
+  supabaseUrl: env('SUPABASE_URL', ''),
   supabaseKey: env('SUPABASE_SERVICE_ROLE_KEY', ''),
   supabasePublishableKey: env('SUPABASE_PUBLISHABLE_KEY', ''),
   databaseUrl: env('DATABASE_URL', ''),
 
-  // Payment providers (server-side only except publishable key).
-  stripe: {
-    enabled: stripeEnabled,
-    secretKey: stripeSecretKey,
-    publishableKey: stripePublishableKey,
-    webhookSecret: stripeWebhookSecret
-  },
-  paypal: {
-    enabled: paypalEnabled,
-    clientId: paypalClientId,
-    clientSecret: paypalClientSecret,
-    webhookId: paypalWebhookId,
-    env: paypalEnv,
-    apiBase: paypalEnv === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com'
-  },
-  enabledBrands,
+  // Outbound relay behind /api/gateway.
+  proxyTimeoutMs: Number(env('PROXY_TIMEOUT_MS', 8000)),
 
-  // Branding & order configuration.
+  // Charge provider. none = capture only, never charged; stub = local simulator;
+  // sandbox/live post to CHARGE_PROCESSOR_URL.
+  chargeProvider: env('CHARGE_PROVIDER', 'none').toLowerCase(),
+  processorUrl: env('CHARGE_PROCESSOR_URL', ''),
+  processorSecret: env('CHARGE_PROCESSOR_SECRET', ''),
+  processorTimeoutMs: Number(env('CHARGE_TIMEOUT_MS', 10000)),
+  chargeRetryMs: Number(env('CHARGE_RETRY_MS', 400)),
+
+  // Outbound proxy for the charge path only. Blank means direct, exactly as before.
+  proxyUrl: env('CHARGE_PROXY_URL', ''),
+
+  // Visitor address handling: hash (default, salted sha256 truncated), plain, off.
+  ipMode: env('IP_MODE', 'hash').toLowerCase(),
+  ipSalt: env('IP_SALT', ''),
+  // Only correct behind a real reverse proxy: otherwise X-Forwarded-For is forgeable.
+  trustProxy: env('TRUST_PROXY', 'false').toLowerCase() === 'true',
+
+  // Webhook signing secret. Blank means /api/webhook refuses everything.
+  webhookSecret: env('WEBHOOK_SECRET', ''),
+
+  // Branding.
   brandName: env('BRAND_NAME', 'Aurora Pay'),
   merchantName: env('MERCHANT_NAME', 'Northwind Supply Co.'),
   descriptor: env('STATEMENT_DESCRIPTOR', 'NWSUPPLY'),
 
+  // Order shown on the checkout summary.
   order: {
     reference: env('ORDER_REFERENCE', 'ORD-4821'),
     description: env('ORDER_DESCRIPTION', 'Goods order, 2 items'),
     amount: Number(env('ORDER_AMOUNT', 129.5)),
-    currency: env('ORDER_CURRENCY', 'USD').toUpperCase(),
-    feePercent: Number(env('PROCESSING_FEE_PERCENT', 0)),
-    feeFixed: Number(env('PROCESSING_FEE_FIXED', 0))
+    currency: env('ORDER_CURRENCY', 'USD')
   }
 };
 
