@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 32" role="img" aria-label="PayPal">
-  <g fill="none" fill-rule="evenodd">
-    <path d="M12.3 5.2h6.8c3.3 0 5.3 1.7 4.9 4.9-.5 4.2-3.4 6.5-7.2 6.5h-2c-.6 0-1.1.4-1.2 1l-1.1 7.1c-.1.4-.4.7-.8.7H8.1c-.5 0-.8-.4-.7-.9L10.3 6.5c.1-.8.8-1.3 2-1.3z" fill="#003087"/>
-    <path d="M15.6 9.8h5.7c2.8 0 4.6 1.4 4.2 4.3-.5 3.6-3 5.7-6.4 5.7h-1.8c-.5 0-.9.4-1 .9l-1 6c-.1.4-.4.6-.7.6h-3.1c-.4 0-.7-.4-.6-.8l2.5-15.6c.1-.6.6-1.1 1.2-1.1h1z" fill="#0079C1" opacity=".92"/>
-    <text x="31" y="21.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif" font-size="16" font-weight="800" font-style="italic" letter-spacing="-0.4">
-      <tspan fill="#003087">Pay</tspan><tspan fill="#0079C1">Pal</tspan>
-    </text>
-  </g>
-</svg>
