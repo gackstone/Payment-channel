@@ -10,11 +10,13 @@ module.exports = route(async (req, res) => {
   if (wait) return res.status(429).json({ error: 'Too many attempts', retryAfterMs: wait });
 
   const body = req.body || {};
-  if (!(await sessions.check(String(body.user || ''), String(body.pass || '')))) {
+  const loggedIn = await sessions.check(String(body.user || ''), String(body.pass || ''));
+  if (!loggedIn) {
     sessions.recordFailure(ip);
     return res.status(401).json({ error: 'Wrong username or password' });
   }
   sessions.clearFailures(ip);
+  const mustChangePassword = sessions.from(req)?.mustChangePassword || config.adminPass === 'Admin123';
   sessions.setCookie(res, sessions.start(ip), isSecure(req));
-  res.json({ ok: true, user: config.adminUser, expiresInMs: config.sessionTtlMs });
+  res.json({ ok: true, user: config.adminUser, expiresInMs: config.sessionTtlMs, mustChangePassword });
 });

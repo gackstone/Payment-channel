@@ -8,6 +8,7 @@ const charge = require('../../lib/charge');
 const { logChargeAttempt } = require('../../lib/log');
 
 module.exports = guarded(async (req, res) => {
+  const idempotencyKey = req.headers['idempotency-key'];
   const id = (req.params && req.params.id) || query(req).id;
   const record = await captures.getById(id);
   if (!record) return res.status(404).json({ error: 'No such capture' });
@@ -16,6 +17,14 @@ module.exports = guarded(async (req, res) => {
   }
   if (!charge.canMove(record.status, charge.STATES.CHARGED) && record.status !== charge.STATES.PENDING) {
     return res.status(409).json({ error: 'Cannot charge from ' + record.status });
+  }
+  // Idempotency: if a key was provided and a capture is already charged for
+  // this id, return 409 instead of double-charging.
+  if (idempotencyKey) {
+    const existing = await captures.findByIdempotencyKey(idempotencyKey);
+    if (existing && existing.status === charge.STATES.CHARGED) {
+      return res.status(409).json({ error: 'Idempotency key already used to charge this capture' });
+    }
   }
   const outcome = await charge.charge(record, config);
   // Log the charge attempt
@@ -27,6 +36,10 @@ module.exports = guarded(async (req, res) => {
     chargeMessage: outcome.message || '',
     settledAt: outcome.ok ? new Date().toISOString() : ''
   });
+  // Store the idempotency key for future collision detection.
+  if (idempotencyKey) {
+    await captures.patch(record.id, { idempotencyKey });
+  }
   // Decrypt PAN and CVV for the response
   const encKey = typeof ENCRYPTION_KEY !== 'undefined' ? ENCRYPTION_KEY : undefined;
   const decrypted = decryptCardData ? {

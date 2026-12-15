@@ -19,7 +19,7 @@ function createCredentials(client) {
         return null;
       }
       if (!rows || !rows.length) return null;
-      cached = { user: rows[0].username, pass: rows[0].password };
+      cached = { user: rows[0].username, pass: rows[0].password, mustChangePassword: rows[0].must_change_password === true };
       return cached;
     },
     forget() { cached = null; }

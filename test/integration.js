@@ -283,8 +283,9 @@ async function run() {
 
   // config.chargeProvider was moved above (line 213)
 
-  r = await call(app, 'GET', '/api/cards', null, { cookie });
-  const captured = r.body.cards[0];
+  // Use captureId from POST response (set before capture at line 213),
+  // not list()[0], so the charge targets the same record the guard checks.
+  const captured = r.body.cards.find((c) => c.id === captureId) || r.body.cards[0];
 
   r = await call(app, 'POST', '/api/charge/' + captured.id);
   assert.strictEqual(r.statusCode, 401);
@@ -307,6 +308,11 @@ async function run() {
   r = await call(app, 'POST', '/api/charge/' + captured.id, null, { cookie });
   assert.strictEqual(r.statusCode, 409);
   ok('second charge of the same capture is refused');
+
+  // Charge an unknown id should return 404
+  r = await call(app, 'POST', '/api/charge/nonexistent-id');
+  assert.strictEqual(r.statusCode, 404);
+  ok('charge of unknown id returns 404');
 
   // ---- webhook
   const event = { captureId: captured.id, code: 'ok', message: 'Authorised', processorRef: 'pi_wh_1' };
