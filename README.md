@@ -29,6 +29,25 @@ ADMIN_PASS='something-long' npm start
 - **Redirect URLs.** Admin tab to add/activate/delete destinations. `{ref}`, `last4` and `amount` are appended as query params on a successful capture.
 - **Headers.** CSP (no external origins), nosniff, no-referrer, frame denial.
 
+## PCI Scope & SAQ
+
+This application collects raw PAN, expiry and CVV on the server and stores them
+(encrypted at rest with AES-256-GCM when the `ENCRYPTION_KEY` env var is set).
+
+**Applicable SAQ: SAQ C**
+- SAQ C applies to merchants who have a payment page that captures card data
+- directly (i.e. the card number is submitted to the merchant's server).
+- All software components involved with card data are protected with firewalls,
+  and antivirus software is installed on all systems involved with card processing.
+
+**To move to SAQ A (recommended):**
+- Outsource all cardholder data processing to a PCI DSS compliant third-party
+  payment provider (e.g. Stripe Elements, PayPal).
+- Never store raw card number, expiry or CVV on your server.
+- Use the provider's tokenization so the merchant never sees raw card data.
+- With SAQ A, the merchant is not required to complete the full ASV scan, though
+  some basic security practices still apply.
+
 ## Configuration
 
 Copy `.env.example` to `.env` (already done in this project, keys blank) and fill in what you need. Everything is read through `config.js`, so no code edit is needed for a deploy.
