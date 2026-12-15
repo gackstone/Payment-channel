@@ -4,7 +4,7 @@
   "private": true,
   "description": "Checkout page that captures card details server-side and stores them in Supabase (or a local JSON store)",
   "engines": {
-    "node": ">=18"
+    "node": "22.x"
   },
   "scripts": {
     "start": "node dev-server.js",
